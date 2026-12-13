@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 
 APP="Doumi"
 BUNDLE_ID="com.doumi.app"
-VERSION="0.2.0"
+VERSION="0.3.0"
 BUILD_DIR=".build/dist"
 APP_DIR="$APP.app"
 

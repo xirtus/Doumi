@@ -376,4 +376,63 @@ struct DoumiCoreTests {
         #expect(errors.count >= 2)
         #expect(warnings.count >= 1)
     }
+
+    // MARK: - v0.3.0 QuickRuleParser & Drop-Zone Rule Preview
+
+    @Test("QuickRuleParser parses natural-language rules into valid RuleConfigs")
+    func quickRuleParserSamples() throws {
+        let p1 = try #require(QuickRuleParser.parse("move pdfs containing invoice to Documents/Finance/Receipts/{year}/ tag Finance"))
+        #expect(p1.rule.conditions.contains { $0.type == .ext && $0.equals == "pdf" })
+        #expect(p1.rule.conditions.contains { $0.type == .name && $0.contains == "invoice" })
+        #expect(p1.rule.actions.contains { $0.type == .move && ($0.to?.hasPrefix("~/Documents/Finance/Receipts/") ?? false) })
+        #expect(p1.rule.actions.contains { $0.type == .addTags && $0.tags == ["Finance"] })
+
+        let p2 = try #require(QuickRuleParser.parse("trash dmgs older than 14 days"))
+        #expect(p2.rule.conditions.contains { $0.type == .ext && ($0.oneOf?.contains("dmg") ?? ($0.equals == "dmg")) })
+        #expect(p2.rule.conditions.contains { $0.type == .age && $0.olderThan == "14d" })
+        #expect(p2.rule.actions.contains { $0.type == .trash })
+
+        let p3 = try #require(QuickRuleParser.parse("move files from github.com to Developer/Downloads/ tag GitHub"))
+        #expect(p3.rule.conditions.contains { $0.type == .sourceURL && $0.contains == "github.com" })
+        #expect(p3.rule.actions.contains { $0.type == .move && ($0.to?.hasPrefix("~/Developer/Downloads") ?? false) })
+
+        let p4 = try #require(QuickRuleParser.parse("copy images larger than 5mb to ~/Pictures/HighRes/"))
+        #expect(p4.rule.conditions.contains { $0.type == .size && $0.gt == "5mb" })
+        #expect(p4.rule.actions.contains { $0.type == .fileCopy })
+
+        #expect(QuickRuleParser.parse("   ") == nil)
+    }
+
+    @Test("Engine.previewFile and runSingleFile power non-destructive Drop Zone testing")
+    func dropZonePreviewAndRunSingleFile() throws {
+        let srcDir = try makeTempDir("drop-src")
+        let dstDir = try makeTempDir("drop-dst")
+        defer {
+            try? FileManager.default.removeItem(at: srcDir)
+            try? FileManager.default.removeItem(at: dstDir)
+        }
+
+        let file = srcDir.appendingPathComponent("acme-invoice.pdf")
+        try "hello".write(to: file, atomically: true, encoding: .utf8)
+
+        let parsed = try #require(QuickRuleParser.parse("move pdfs containing invoice to \(dstDir.path)/"))
+        var watcher = WatcherConfig(path: srcDir.path)
+        watcher.name = "Drop Test"
+        watcher.rules = [parsed.rule]
+        var cfg = DoumiConfig(); cfg.watch = [watcher]
+
+        let dryEngine = Engine(config: cfg, dryRun: true)
+        let preview = try #require(dryEngine.previewFileAcrossWatchers(url: file))
+        #expect(preview.watcherName == "Drop Test")
+        #expect(preview.predictedDestination?.deletingLastPathComponent().standardizedFileURL == dstDir.standardizedFileURL)
+        // Preview must NOT touch the file on disk
+        #expect(FileManager.default.fileExists(atPath: file.path))
+
+        // Running single file for real moves it
+        let liveEngine = Engine(config: cfg, dryRun: false)
+        let matched = liveEngine.runSingleFile(url: file, watcher: watcher)
+        #expect(matched)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(FileManager.default.fileExists(atPath: dstDir.appendingPathComponent("acme-invoice.pdf").path))
+    }
 }

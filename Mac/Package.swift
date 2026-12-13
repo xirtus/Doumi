@@ -43,6 +43,14 @@ let package = Package(
             path: "Sources/DoumiApp",
             swiftSettings: upcomingFeatures
         ),
+
+        // Unit tests for DoumiCore
+        .testTarget(
+            name: "DoumiCoreTests",
+            dependencies: ["DoumiCore"],
+            path: "Tests/DoumiCoreTests",
+            swiftSettings: upcomingFeatures
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

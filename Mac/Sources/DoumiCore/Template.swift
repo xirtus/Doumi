@@ -1,54 +1,153 @@
 public import Foundation
 
-public struct TemplateContext {
+public struct TemplateContext: Sendable {
     public let url: URL
-    private let cachedAttrs: [FileAttributeKey: Any]?
+    public let modDate: Date
+    public let creDate: Date
+    public let fileSize: Int
 
     public var filename: String { url.lastPathComponent }
     public var stem: String { url.deletingPathExtension().lastPathComponent }
     public var ext: String { url.pathExtension }
+    public var parent: String { url.deletingLastPathComponent().lastPathComponent }
 
-    public var modDate: Date { cachedAttrs?[.modificationDate] as? Date ?? Date() }
-    public var creDate: Date { cachedAttrs?[.creationDate] as? Date ?? Date() }
-    public var fileSize: Int { cachedAttrs?[.size] as? Int ?? 0 }
+    public var domain: String {
+        for raw in sourceURLs(forFile: url.path) {
+            if let parsed = URL(string: raw), let host = parsed.host?.lowercased(), !host.isEmpty {
+                return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            }
+        }
+        return "unknown"
+    }
+
+    public var kind: String {
+        Self.fileKindCategory(forExtension: ext)
+    }
 
     public init(url: URL) {
         self.url = url
-        self.cachedAttrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        self.modDate = attrs?[.modificationDate] as? Date ?? Date()
+        self.creDate = attrs?[.creationDate] as? Date ?? Date()
+        self.fileSize = attrs?[.size] as? Int ?? 0
+    }
+
+    public static func fileKindCategory(forExtension ext: String) -> String {
+        switch ext.lowercased() {
+        case "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "tiff", "tif",
+             "bmp", "raw", "cr2", "nef", "arw", "dng", "ico", "avif", "jxl":
+            return "Images"
+        case "mp4", "mov", "mkv", "avi", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "3gp":
+            return "Videos"
+        case "mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "aiff", "aif",
+             "opus", "alac", "mid", "midi":
+            return "Audio"
+        case "pdf", "doc", "docx", "txt", "rtf", "rtfd", "md", "markdown",
+             "pages", "odt", "tex", "org":
+            return "Documents"
+        case "xls", "xlsx", "csv", "tsv", "numbers", "ods":
+            return "Spreadsheets"
+        case "ppt", "pptx", "key", "odp":
+            return "Presentations"
+        case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "lz4", "cab":
+            return "Archives"
+        case "dmg", "pkg", "mpkg", "iso", "app", "ipa", "apk", "msi", "exe", "deb", "rpm":
+            return "Installers"
+        case "swift", "py", "js", "ts", "jsx", "tsx", "rs", "go", "c", "h",
+             "cpp", "hpp", "cc", "m", "mm", "java", "kt", "rb", "php", "sh",
+             "bash", "zsh", "fish", "html", "htm", "css", "scss", "less",
+             "json", "yaml", "yml", "toml", "xml", "sql", "graphql", "proto",
+             "zig", "lua", "pl", "r", "scala", "dart", "ex", "exs", "hs", "ml", "clj":
+            return "Code"
+        case "psd", "psb", "ai", "sketch", "fig", "xd", "eps", "svg", "indd",
+             "afdesign", "afphoto", "blend", "obj", "fbx", "stl", "usdz":
+            return "Design"
+        case "ttf", "otf", "woff", "woff2", "eot", "dfont", "ttc":
+            return "Fonts"
+        case "epub", "mobi", "azw", "azw3", "fb2", "cbz", "cbr":
+            return "Ebooks"
+        default:
+            return "Other"
+        }
     }
 }
 
+private let englishMonthNames = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+
+private let englishMonthShortNames = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+]
+
 public func expandTemplate(_ template: String, context: TemplateContext) -> String {
-    let cal = Calendar.current
-    let mod = context.modDate
-    let cre = context.creDate
+    guard template.contains("{") else { return template }
 
-    let posixDate = DateFormatter()
-    posixDate.locale = Locale(identifier: "en_US_POSIX")
-    posixDate.dateFormat = "yyyy-MM-dd"
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = .current
 
-    let posixTime = DateFormatter()
-    posixTime.locale = Locale(identifier: "en_US_POSIX")
-    posixTime.dateFormat = "HH-mm-ss"
+    let mod = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: context.modDate)
+    let cre = cal.dateComponents([.year, .month, .day], from: context.creDate)
+
+    let modY = mod.year ?? 1970
+    let modM = mod.month ?? 1
+    let modD = mod.day ?? 1
+    let modH = mod.hour ?? 0
+    let modMin = mod.minute ?? 0
+    let modSec = mod.second ?? 0
+
+    let creY = cre.year ?? 1970
+    let creM = cre.month ?? 1
+    let creD = cre.day ?? 1
+
+    let monthIdx = max(0, min(11, modM - 1))
+    let quarter = "Q\(((modM - 1) / 3) + 1)"
 
     let p2: (Int) -> String = { String(format: "%02d", $0) }
     let p4: (Int) -> String = { String(format: "%04d", $0) }
 
-    return [
-        ("{filename}", context.filename), ("{name}", context.stem), ("{stem}", context.stem),
-        ("{ext}", context.ext), ("{size}", String(context.fileSize)),
-        ("{year}",   p4(cal.component(.year,   from: mod))),
-        ("{month}",  p2(cal.component(.month,  from: mod))),
-        ("{day}",    p2(cal.component(.day,    from: mod))),
-        ("{hour}",   p2(cal.component(.hour,   from: mod))),
-        ("{minute}", p2(cal.component(.minute, from: mod))),
-        ("{date}", posixDate.string(from: mod)),
-        ("{time}", posixTime.string(from: mod)),
-        ("{created_year}",  p4(cal.component(.year,  from: cre))),
-        ("{created_month}", p2(cal.component(.month, from: cre))),
-        ("{created_day}",   p2(cal.component(.day,   from: cre))),
-        ("{created_date}",  posixDate.string(from: cre)),
-    ].reduce(template) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    let modDateStr = "\(p4(modY))-\(p2(modM))-\(p2(modD))"
+    let modTimeStr = "\(p2(modH))-\(p2(modMin))-\(p2(modSec))"
+    let creDateStr = "\(p4(creY))-\(p2(creM))-\(p2(creD))"
+
+    var result = template
+    let replacements: [(String, String)] = [
+        ("{filename}",      context.filename),
+        ("{name}",          context.stem),
+        ("{stem}",          context.stem),
+        ("{ext}",           context.ext),
+        ("{ext_lower}",     context.ext.lowercased()),
+        ("{ext_upper}",     context.ext.uppercased()),
+        ("{size}",          String(context.fileSize)),
+        ("{year}",          p4(modY)),
+        ("{month}",         p2(modM)),
+        ("{month_name}",    englishMonthNames[monthIdx]),
+        ("{month_short}",   englishMonthShortNames[monthIdx]),
+        ("{quarter}",       quarter),
+        ("{day}",           p2(modD)),
+        ("{hour}",          p2(modH)),
+        ("{minute}",        p2(modMin)),
+        ("{date}",          modDateStr),
+        ("{time}",          modTimeStr),
+        ("{created_year}",  p4(creY)),
+        ("{created_month}", p2(creM)),
+        ("{created_day}",   p2(creD)),
+        ("{created_date}",  creDateStr),
+        ("{parent}",        context.parent),
+        ("{kind}",          context.kind),
+    ]
+
+    for (token, value) in replacements where result.contains(token) {
+        result = result.replacingOccurrences(of: token, with: value)
+    }
+
+    if result.contains("{domain}") {
+        result = result.replacingOccurrences(of: "{domain}", with: context.domain)
+    }
+
+    return result
 }
 
 public func expandPath(_ path: String, context: TemplateContext) -> String {

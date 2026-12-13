@@ -1,440 +1,290 @@
+import Foundation
 import SwiftUI
+import AppKit
 import DoumiCore
 
-// MARK: - Template model
+// MARK: - Category Presentation Helpers
 
-enum TemplateCategory: String, CaseIterable, Identifiable {
-    var id: String { rawValue }
-    case inboxFinance  = "Inbox & Finance"
-    case cleanup       = "Downloads & Cleanup"
-    case developer     = "Developer"
-    case media         = "Media & Photos"
-    case archive       = "Projects & Archives"
-    case advanced      = "Advanced Recipes"
+private extension PresetCategory {
+    var displayName: String { rawValue }
 
     var icon: String {
         switch self {
-        case .inboxFinance: "tray.fill"
-        case .cleanup:      "trash.fill"
-        case .developer:    "chevron.left.forwardslash.chevron.right"
-        case .media:        "photo.stack.fill"
-        case .archive:      "archivebox.fill"
-        case .advanced:     "bolt.fill"
+        case .essentials: return "sparkles"
+        case .finance:    return "banknote.fill"
+        case .media:      return "photo.stack.fill"
+        case .developer:  return "chevron.left.forwardslash.chevron.right"
+        case .work:       return "briefcase.fill"
+        case .cleanup:    return "trash.fill"
+        case .renaming:   return "pencil.and.outline"
         }
     }
+
     var color: Color {
         switch self {
-        case .inboxFinance: .green
-        case .cleanup:      .red
-        case .developer:    .orange
-        case .media:        .purple
-        case .archive:      .blue
-        case .advanced:     .indigo
+        case .essentials: return .indigo
+        case .finance:    return .green
+        case .media:      return .purple
+        case .developer:  return .orange
+        case .work:       return .blue
+        case .cleanup:    return .red
+        case .renaming:   return .teal
         }
     }
 }
 
-struct RuleTemplate: Identifiable {
-    let id = UUID()
-    let category: TemplateCategory
-    let name: String
-    let description: String
-    let suggestedPath: String
-    let rule: RuleConfig
+private func packAccentColor(_ name: String) -> Color {
+    switch name.lowercased() {
+    case "indigo": return .indigo
+    case "blue":   return .blue
+    case "green":  return .green
+    case "mint":   return .mint
+    case "teal":   return .teal
+    case "cyan":   return .cyan
+    case "purple": return .purple
+    case "pink":   return .pink
+    case "orange": return .orange
+    case "red":    return .red
+    case "yellow": return .yellow
+    case "gray", "grey": return .gray
+    default:       return .indigo
+    }
 }
 
-// MARK: - Template Library
-
-enum RuleTemplateLibrary {
-    static let all: [RuleTemplate] = inboxFinance + cleanup + developer + media + archive + advanced
-
-    // MARK: Inbox & Finance
-    static let inboxFinance: [RuleTemplate] = [
-        RuleTemplate(
-            category: .inboxFinance,
-            name: "Sort Financial Documents",
-            description: "Moves invoices, receipts, payments and statements from Downloads into Finance/Receipts organized by year. Adds a 'Finance' Finder tag.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Match and File Financial Documents"; r.match = .any
-                var c1 = Condition(type: .name); c1.contains = "invoice"
-                var c2 = Condition(type: .name); c2.contains = "receipt"
-                var c3 = Condition(type: .name); c3.contains = "payment"
-                var c4 = Condition(type: .name); c4.contains = "statement"
-                var c5 = Condition(type: .name); c5.regex = "bill[-_]\\d+"
-                r.conditions = [c1,c2,c3,c4,c5]
-                var a1 = Action(type: .move); a1.to = "~/Documents/Finance/Receipts/{year}/"; a1.onConflict = .rename
-                var a2 = Action(type: .notify); a2.title = "Finance Organizer"; a2.message = "Sorted: {filename}"
-                var a3 = Action(type: .run); a3.command = "tag --add 'Finance' \"$DOUMI_FILE\""
-                r.actions = [a1,a2,a3]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .inboxFinance,
-            name: "Auto-file IRS Tax Forms",
-            description: "Uses Spotlight to scan PDF text content for tax keywords (1099-MISC, W-2, Form 1040) and files them into Finance/Taxes/{year}/.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Auto-file IRS Tax Forms"; r.match = .all
-                var c1 = Condition(type: .ext); c1.equals = "pdf"
-                var c2 = Condition(type: .script); c2.run = "mdls -name kMDItemTextContent \"$DOUMI_FILE\" | grep -Eiq \"1099-MISC|W-2|Form 1040\""
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Documents/Finance/Taxes/{year}/"; a1.onConflict = .rename
-                var a2 = Action(type: .run); a2.command = "tag --add 'Taxes' \"$DOUMI_FILE\""
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-    ]
-
-    // MARK: Downloads & Cleanup
-    static let cleanup: [RuleTemplate] = [
-        RuleTemplate(
-            category: .cleanup,
-            name: "Trash Stale Installer Files",
-            description: "Moves DMG, PKG, ISO, ZIP and archive files from Downloads to Trash after 7 days of inactivity. Notifies when cleaned.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Trash installer files older than 7 days"; r.match = .all
-                var c1 = Condition(type: .ext); c1.oneOf = ["dmg","pkg","iso","zip","tar","gz"]
-                var c2 = Condition(type: .age); c2.olderThan = "7d"
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .trash)
-                var a2 = Action(type: .notify); a2.title = "Downloads Cleaned"; a2.message = "Trashed stale installer: {filename}"
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .cleanup,
-            name: "Archive Stale Documents",
-            description: "Moves PDFs, Word docs, spreadsheets and presentations that have sat in Downloads for 14+ days into Documents/Archive/Downloads/{year}/.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Move stale PDFs and Docs to Archive after 14 days"; r.match = .all
-                var c1 = Condition(type: .ext); c1.oneOf = ["pdf","docx","doc","xlsx","csv","pptx"]
-                var c2 = Condition(type: .age); c2.olderThan = "14d"
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Documents/Archive/Downloads/{year}/"; a1.onConflict = .rename
-                var a2 = Action(type: .log); a2.message = "Archived stale download: {filename}"
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .cleanup,
-            name: "Delete Zero-Byte Files",
-            description: "Permanently deletes empty (0-byte) files that are at least 1 day old — catches failed downloads and corrupt stubs.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Delete zero-byte / empty files"; r.match = .all
-                var c1 = Condition(type: .kind); c1.equals = "file"
-                var c2 = Condition(type: .size); c2.lte = "0b"
-                var c3 = Condition(type: .age); c3.olderThan = "1d"
-                r.conditions = [c1,c2,c3]
-                r.actions = [Action(type: .delete)]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .cleanup,
-            name: "Delete Empty Folders",
-            description: "Recursively scans Downloads for completely empty directories and deletes them, keeping the folder tidy.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Delete Empty Folders"; r.match = .all
-                var c1 = Condition(type: .kind); c1.equals = "directory"
-                var c2 = Condition(type: .script); c2.run = "[ -d \"$DOUMI_FILE\" ] && [ -z \"$(ls -A \"$DOUMI_FILE\")\" ]"
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .delete)
-                var a2 = Action(type: .log); a2.message = "Deleted empty directory: {filename}"
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-    ]
-
-    // MARK: Developer
-    static let developer: [RuleTemplate] = [
-        RuleTemplate(
-            category: .developer,
-            name: "Tag Dirty Git Repos",
-            description: "Scans your Developer folder for Git repos with uncommitted changes and adds a 'Dirty' Finder tag so they stand out at a glance.",
-            suggestedPath: "~/Developer",
-            rule: {
-                var r = RuleConfig(); r.name = "Auto-tag active Git repos with uncommitted changes"; r.match = .all
-                var c1 = Condition(type: .kind); c1.equals = "directory"
-                var c2 = Condition(type: .script); c2.run = "[ -d \"$DOUMI_FILE/.git\" ]"
-                var c3 = Condition(type: .script); c3.run = "cd \"$DOUMI_FILE\" && ! git diff --quiet"
-                r.conditions = [c1,c2,c3]
-                var a1 = Action(type: .run); a1.command = "tag --add 'Dirty' \"$DOUMI_FILE\""
-                var a2 = Action(type: .log); a2.message = "Repo '{filename}' has active changes — tagged Dirty"
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .developer,
-            name: "Tag Clean Git Repos",
-            description: "Removes the 'Dirty' tag and adds a 'Clean' tag to Git repositories where both working tree and index are unmodified.",
-            suggestedPath: "~/Developer",
-            rule: {
-                var r = RuleConfig(); r.name = "Remove Dirty tag from clean Git repos"; r.match = .all
-                var c1 = Condition(type: .kind); c1.equals = "directory"
-                var c2 = Condition(type: .script); c2.run = "[ -d \"$DOUMI_FILE/.git\" ]"
-                var c3 = Condition(type: .script); c3.run = "cd \"$DOUMI_FILE\" && git diff --quiet && git diff --cached --quiet"
-                r.conditions = [c1,c2,c3]
-                var a1 = Action(type: .run); a1.command = "tag --remove 'Dirty' \"$DOUMI_FILE\""
-                var a2 = Action(type: .run); a2.command = "tag --add 'Clean' \"$DOUMI_FILE\""
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .developer,
-            name: "Collect Patch & Diff Files",
-            description: "Automatically moves .patch and .diff files into ~/Developer/Patches/ so stray patch files don't litter your project folders.",
-            suggestedPath: "~/Developer",
-            rule: {
-                var r = RuleConfig(); r.name = "Organize patch and diff files"; r.match = .all
-                var c1 = Condition(type: .ext); c1.oneOf = ["patch","diff"]
-                r.conditions = [c1]
-                var a1 = Action(type: .move); a1.to = "~/Developer/Patches/"; a1.onConflict = .rename
-                var a2 = Action(type: .notify); a2.title = "Developer Organizer"; a2.message = "Moved patch: {filename}"
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .developer,
-            name: "Archive Crash Logs & Debug Reports",
-            description: "Moves log files, crash reports and stack traces into Developer/Logs/{year}-{month}/ to keep project folders clean.",
-            suggestedPath: "~/Developer",
-            rule: {
-                var r = RuleConfig(); r.name = "Organize crash logs and debug reports"; r.match = .any
-                var c1 = Condition(type: .ext); c1.oneOf = ["log","crash","stacktrace"]
-                var c2 = Condition(type: .name); c2.glob = "*_log*"
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Developer/Logs/{year}-{month}/"; a1.onConflict = .rename
-                r.actions = [a1]; return r
-            }()
-        ),
-    ]
-
-    // MARK: Media & Photos
-    static let media: [RuleTemplate] = [
-        RuleTemplate(
-            category: .media,
-            name: "Sort Screenshots by Date",
-            description: "Uses macOS Spotlight metadata (kMDItemIsScreenCapture) to identify screenshots regardless of filename, then sorts them into Pictures/Screenshots/{year}/{month}/.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Identify Screenshots via macOS Metadata"; r.match = .all
-                var c1 = Condition(type: .ext); c1.oneOf = ["png","jpg","jpeg","tiff"]
-                var c2 = Condition(type: .script); c2.run = "mdls -name kMDItemIsScreenCapture \"$DOUMI_FILE\" | grep -q \"1\""
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Pictures/Screenshots/{year}/{month}/"; a1.onConflict = .rename
-                var a2 = Action(type: .notify); a2.title = "Media Sorter"; a2.message = "Sorted screenshot: {filename}"
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .media,
-            name: "Sort iPhone Photos (EXIF)",
-            description: "Reads EXIF acquisition model metadata to detect iPhone photos and moves them into Pictures/iPhone-Photos/{year}/{month}/.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Sort Photos by Camera Device (EXIF)"; r.match = .all
-                var c1 = Condition(type: .ext); c1.oneOf = ["jpg","jpeg","heic"]
-                var c2 = Condition(type: .script); c2.run = "mdls -name kMDItemAcquisitionModel \"$DOUMI_FILE\" | grep -iq \"iPhone\""
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Pictures/iPhone-Photos/{year}/{month}/"; a1.onConflict = .rename
-                r.actions = [a1]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .media,
-            name: "Route Slack Downloads",
-            description: "Checks the download origin URL metadata (kMDItemWhereFroms) for Slack links and moves those files into a dedicated Slack-Files folder.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Route Slack Downloads"; r.match = .all
-                var c1 = Condition(type: .script); c1.run = "mdls -name kMDItemWhereFroms \"$DOUMI_FILE\" | grep -iq \"slack\""
-                r.conditions = [c1]
-                var a1 = Action(type: .move); a1.to = "~/Downloads/Slack-Files/"; a1.onConflict = .rename
-                var a2 = Action(type: .run); a2.command = "tag --add 'Slack' \"$DOUMI_FILE\""
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .media,
-            name: "Route GitHub Downloads",
-            description: "Detects files downloaded from GitHub via origin URL metadata and collects them into Downloads/GitHub-Downloads/.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Route GitHub Downloads"; r.match = .all
-                var c1 = Condition(type: .script); c1.run = "mdls -name kMDItemWhereFroms \"$DOUMI_FILE\" | grep -iq \"github\""
-                r.conditions = [c1]
-                var a1 = Action(type: .move); a1.to = "~/Downloads/GitHub-Downloads/"; a1.onConflict = .rename
-                var a2 = Action(type: .run); a2.command = "tag --add 'GitHub' \"$DOUMI_FILE\""
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .media,
-            name: "Separate High-Res Stock Photos",
-            description: "Uses sips to read pixel dimensions — routes images wider than 2000px to Stock-Photos/ and tags them 'High-Res'.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Route High-Res Stock Images"; r.match = .all
-                var c1 = Condition(type: .ext); c1.oneOf = ["jpg","jpeg","png","heic"]
-                var c2 = Condition(type: .script); c2.run = "width=$(sips -g pixelWidth \"$DOUMI_FILE\" | awk '/pixelWidth/ {print $2}'); [ \"$width\" -gt 2000 ]"
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Pictures/Stock-Photos/"; a1.onConflict = .rename
-                var a2 = Action(type: .run); a2.command = "tag --add 'High-Res' \"$DOUMI_FILE\""
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .media,
-            name: "Route Code Screenshots to Work",
-            description: "Detects screenshots taken while Xcode, VS Code, or Terminal was active (using kMDItemTitle metadata) and files them under Work/Code-Screenshots/.",
-            suggestedPath: "~/Desktop",
-            rule: {
-                var r = RuleConfig(); r.name = "Route Code Screenshots to Work"; r.match = .all
-                var c1 = Condition(type: .name); c1.startsWith = "Screenshot"
-                var c2 = Condition(type: .script); c2.run = "mdls -name kMDItemTitle \"$DOUMI_FILE\" | grep -Eiq \"Xcode|VS Code|Terminal\""
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Documents/Work/Code-Screenshots/"; a1.onConflict = .rename
-                r.actions = [a1]; return r
-            }()
-        ),
-    ]
-
-    // MARK: Projects & Archives
-    static let archive: [RuleTemplate] = [
-        RuleTemplate(
-            category: .archive,
-            name: "Compress Stale Projects",
-            description: "Watches Developer/Projects for directories untouched for 90 days, compresses them to .tar.gz in Developer/Archive/, then removes the original folder. Notifies on completion.",
-            suggestedPath: "~/Developer/Projects",
-            rule: {
-                var r = RuleConfig(); r.name = "Compress and Archive Stale Projects"; r.match = .all
-                var c1 = Condition(type: .kind); c1.equals = "directory"
-                var c2 = Condition(type: .age); c2.olderThan = "90d"
-                var c3 = Condition(type: .script); c3.run = "[[ ! \"$DOUMI_NAME\" =~ ^\\. ]]"
-                r.conditions = [c1,c2,c3]
-                var a1 = Action(type: .log); a1.message = "Archiving stale project: {filename}"
-                var a2 = Action(type: .run); a2.command = "mkdir -p ~/Developer/Archive && tar -czf ~/Developer/Archive/{name}-{date}.tar.gz -C \"$(dirname \"$DOUMI_FILE\")\" \"{filename}\" && rm -rf \"$DOUMI_FILE\""
-                var a3 = Action(type: .notify); a3.title = "Project Archiver"; a3.message = "Archived {filename} → Developer/Archive/"
-                r.actions = [a1,a2,a3]; return r
-            }()
-        ),
-    ]
-
-    // MARK: Advanced Recipes
-    static let advanced: [RuleTemplate] = [
-        RuleTemplate(
-            category: .advanced,
-            name: "Transcode MOV to WebM (ffmpeg)",
-            description: "Watches a Renders folder. After a MOV sits untouched for 2 minutes (confirming the render is done), transcodes it to WebM with VP9/Opus using ffmpeg, then trashes the original. Requires: brew install ffmpeg.",
-            suggestedPath: "~/Movies/Renders",
-            rule: {
-                var r = RuleConfig(); r.name = "Transcode Rendered MOV to WebM"; r.match = .all
-                var c1 = Condition(type: .ext); c1.equals = "mov"
-                var c2 = Condition(type: .age); c2.olderThan = "2m"
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .run); a1.command = "ffmpeg -i \"$DOUMI_FILE\" -c:v vp9 -b:v 1M -c:a libopus ~/Movies/Web-Ready/\"$DOUMI_NAME\".webm"
-                var a2 = Action(type: .trash)
-                r.actions = [a1,a2]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .advanced,
-            name: "Desktop Auto-Cleaner",
-            description: "Catches any file that lands on the Desktop and has been sitting there unmodified for more than 3 days, moving it into Documents/Desktop-Archive/{year}-{month}/.",
-            suggestedPath: "~/Desktop",
-            rule: {
-                var r = RuleConfig(); r.name = "Archive stale Desktop files"; r.match = .all
-                var c1 = Condition(type: .kind); c1.equals = "file"
-                var c2 = Condition(type: .age); c2.olderThan = "3d"
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Documents/Desktop-Archive/{year}-{month}/"; a1.onConflict = .rename
-                r.actions = [a1]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .advanced,
-            name: "Auto-Rename Generic Downloads",
-            description: "Detects files with generic names (e.g. document(1).pdf, Untitled) and renames them to include the modification date, helping you find them later.",
-            suggestedPath: "~/Downloads",
-            rule: {
-                var r = RuleConfig(); r.name = "Date-stamp generic filenames"; r.match = .any
-                var c1 = Condition(type: .name); c1.glob = "document(*"
-                var c2 = Condition(type: .name); c2.glob = "Untitled*"
-                var c3 = Condition(type: .name); c3.glob = "download*"
-                r.conditions = [c1,c2,c3]
-                var a1 = Action(type: .rename); a1.to = "{name}-{date}.{ext}"
-                r.actions = [a1]; return r
-            }()
-        ),
-        RuleTemplate(
-            category: .advanced,
-            name: "Nightly Log Rotation",
-            description: "Moves any .log file older than 24 hours out of a watched log directory and into a dated archive folder, keeping the working directory clean.",
-            suggestedPath: "~/Library/Logs",
-            rule: {
-                var r = RuleConfig(); r.name = "Rotate logs older than 24 hours"; r.match = .all
-                var c1 = Condition(type: .ext); c1.equals = "log"
-                var c2 = Condition(type: .age); c2.olderThan = "24h"
-                r.conditions = [c1,c2]
-                var a1 = Action(type: .move); a1.to = "~/Library/Logs/Archive/{year}-{month}/"; a1.onConflict = .rename
-                r.actions = [a1]; return r
-            }()
-        ),
-    ]
+private struct PresetSelection: Identifiable {
+    let preset: RulePreset
+    var id: String { preset.id }
 }
 
-// MARK: - Templates View
+// MARK: - Preset Studio View
 
 struct RuleTemplatesView: View {
     @Environment(AppState.self) private var state
-    @State private var selectedCategory: TemplateCategory? = nil
+    @State private var mode: StudioMode = .packs
+    @State private var selectedCategory: PresetCategory? = nil
     @State private var searchText = ""
-    @State private var addingTemplate: RuleTemplate? = nil
-    @State private var expandedTemplates: Set<UUID> = []
+    @State private var addingPreset: PresetSelection? = nil
+    @State private var expandedPresets: Set<String> = []
+    @State private var expandedPacks: Set<String> = []
 
-    private var filtered: [RuleTemplate] {
-        let source = selectedCategory.map { cat in
-            RuleTemplateLibrary.all.filter { $0.category == cat }
-        } ?? RuleTemplateLibrary.all
-        guard !searchText.isEmpty else { return source }
+    enum StudioMode: String, CaseIterable, Identifiable {
+        var id: String { rawValue }
+        case packs = "Preset Packs"
+        case rules = "Individual Rules"
+    }
+
+    private var filteredPacks: [PresetPack] {
+        let all = PresetLibrary.allPacks
+        guard !searchText.isEmpty else { return all }
         let q = searchText.lowercased()
-        return source.filter {
-            $0.name.lowercased().contains(q) ||
-            $0.description.lowercased().contains(q) ||
-            $0.category.rawValue.lowercased().contains(q)
+        return all.filter { pack in
+            pack.name.lowercased().contains(q) ||
+            pack.tagline.lowercased().contains(q) ||
+            pack.description.lowercased().contains(q) ||
+            pack.presets.contains { $0.name.lowercased().contains(q) }
         }
     }
 
+    private var filteredPresets: [RulePreset] {
+        let base: [RulePreset]
+        if let cat = selectedCategory {
+            base = PresetLibrary.presets(in: cat)
+        } else {
+            base = PresetLibrary.allPresets
+        }
+        guard !searchText.isEmpty else { return base }
+        let q = searchText.lowercased()
+        return base.filter { p in
+            p.name.lowercased().contains(q) ||
+            p.description.lowercased().contains(q) ||
+            p.category.displayName.lowercased().contains(q) ||
+            p.destinationPreview.lowercased().contains(q) ||
+            p.suggestedPath.lowercased().contains(q)
+        }
+    }
+
+    private let packColumns = [
+        GridItem(.flexible(minimum: 280), spacing: 14, alignment: .top),
+        GridItem(.flexible(minimum: 280), spacing: 14, alignment: .top),
+    ]
+
     var body: some View {
         VStack(spacing: 0) {
-            // Category filter strip
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    categoryChip(nil, label: "All", icon: "square.grid.2x2.fill", color: .secondary)
-                    ForEach(TemplateCategory.allCases) { cat in
-                        categoryChip(cat, label: cat.rawValue, icon: cat.icon, color: cat.color)
+            studioHeaderBar
+            if mode == .rules {
+                categoryFilterStrip
+            }
+            Divider()
+            contentArea
+        }
+        .navigationTitle("Preset Packs & Library")
+        .navigationSubtitle("\(PresetLibrary.allPacks.count) packs · \(PresetLibrary.allPresets.count) rules")
+        .searchable(text: $searchText, prompt: "Search packs, rules, or folders…")
+        .sheet(item: $addingPreset) { selection in
+            AddPresetSheet(preset: selection.preset)
+                .environment(state)
+        }
+    }
+
+    // MARK: - Top Studio Header
+
+    private var studioHeaderBar: some View {
+        HStack(spacing: 12) {
+            Picker("View", selection: $mode) {
+                Text("Preset Packs (\(PresetLibrary.allPacks.count))").tag(StudioMode.packs)
+                Text("Individual Rules (\(PresetLibrary.allPresets.count))").tag(StudioMode.rules)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 320)
+
+            Spacer()
+
+            let installedCount = PresetLibrary.allPresets.filter {
+                PresetLibrary.isPresetInstalled($0, in: state.config)
+            }.count
+            if installedCount > 0 {
+                Label("\(installedCount) installed", systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.green.opacity(0.1), in: Capsule())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    // MARK: - Category Filter Strip
+
+    private var categoryFilterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                categoryChip(nil, label: "All", icon: "square.grid.2x2.fill", color: .secondary)
+                ForEach(PresetCategory.allCases) { cat in
+                    categoryChip(cat, label: cat.displayName, icon: cat.icon, color: cat.color)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
+        .background(.bar)
+    }
+
+    private func categoryChip(_ cat: PresetCategory?, label: String, icon: String, color: Color) -> some View {
+        let selected = selectedCategory == cat
+        return Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                selectedCategory = cat
+            }
+        } label: {
+            Label(label, systemImage: icon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(selected ? .white : color)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(selected ? color : color.opacity(0.11), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Content Area
+
+    @ViewBuilder
+    private var contentArea: some View {
+        switch mode {
+        case .packs:
+            packsContent
+        case .rules:
+            rulesContent
+        }
+    }
+
+    private var packsContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if searchText.isEmpty {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("One-Click Automation Packs")
+                                .font(.title3)
+                                .fontWeight(.semibold)
+                            Text("Curated rule bundles with clean, predictable folder layouts — install in one click, edit anytime.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            withAnimation { mode = .rules }
+                        } label: {
+                            Label("Browse All \(PresetLibrary.allPresets.count) Rules", systemImage: "arrow.right")
+                                .font(.caption)
+                                .fontWeight(.medium)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
-            }
-            .background(.bar)
-            .overlay(alignment: .bottom) { Divider() }
 
-            if filtered.isEmpty {
+                if filteredPacks.isEmpty && filteredPresets.isEmpty {
+                    emptySearch
+                } else {
+                    if !filteredPacks.isEmpty {
+                        LazyVGrid(columns: packColumns, spacing: 14) {
+                            ForEach(filteredPacks, id: \.id) { pack in
+                                PresetPackCard(
+                                    pack: pack,
+                                    isInstalled: PresetLibrary.isPackInstalled(pack, in: state.config),
+                                    isRulesExpanded: expandedPacks.contains(pack.id),
+                                    onToggleRules: { togglePackExpand(pack.id) },
+                                    onInstall: { state.installPack(pack) }
+                                )
+                            }
+                        }
+                    }
+
+                    // When searching from the Packs tab, also surface matching individual presets
+                    if !searchText.isEmpty && !filteredPresets.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Matching Individual Rules (\(filteredPresets.count))")
+                                .font(.headline)
+                                .padding(.top, 6)
+                            LazyVStack(spacing: 8) {
+                                ForEach(filteredPresets, id: \.id) { preset in
+                                    PresetRowCard(
+                                        preset: preset,
+                                        isInstalled: PresetLibrary.isPresetInstalled(preset, in: state.config),
+                                        isExpanded: expandedPresets.contains(preset.id),
+                                        onToggle: { togglePresetExpand(preset.id) },
+                                        onAdd: { addingPreset = PresetSelection(preset: preset) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private var rulesContent: some View {
+        Group {
+            if filteredPresets.isEmpty {
                 emptySearch
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(filtered) { template in
-                            TemplateCard(
-                                template: template,
-                                isExpanded: expandedTemplates.contains(template.id),
-                                onToggle: { toggleExpand(template.id) },
-                                onAdd: { addingTemplate = template }
+                    LazyVStack(spacing: 8) {
+                        ForEach(filteredPresets, id: \.id) { preset in
+                            PresetRowCard(
+                                preset: preset,
+                                isInstalled: PresetLibrary.isPresetInstalled(preset, in: state.config),
+                                isExpanded: expandedPresets.contains(preset.id),
+                                onToggle: { togglePresetExpand(preset.id) },
+                                onAdd: { addingPreset = PresetSelection(preset: preset) }
                             )
                         }
                     }
@@ -442,132 +292,366 @@ struct RuleTemplatesView: View {
                 }
             }
         }
-        .navigationTitle("Rule Library")
-        .navigationSubtitle("\(RuleTemplateLibrary.all.count) templates")
-        .searchable(text: $searchText, prompt: "Search templates…")
-        .sheet(item: $addingTemplate) { template in
-            AddTemplateSheet(template: template)
-                .environment(state)
-        }
-    }
-
-    private func categoryChip(_ cat: TemplateCategory?, label: String, icon: String, color: Color) -> some View {
-        let selected = selectedCategory == cat
-        return Button { selectedCategory = cat } label: {
-            Label(label, systemImage: icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(selected ? .white : color)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(selected ? color : color.opacity(0.1), in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func toggleExpand(_ id: UUID) {
-        if expandedTemplates.contains(id) { expandedTemplates.remove(id) }
-        else { expandedTemplates.insert(id) }
     }
 
     private var emptySearch: some View {
         VStack(spacing: 12) {
-            Image(systemName: "magnifyingglass").font(.system(size: 36)).foregroundStyle(.tertiary)
-            Text("No templates match \"\(searchText)\"").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 36))
+                .foregroundStyle(.tertiary)
+            Text("No presets match \"\(searchText)\"")
+                .foregroundStyle(.secondary)
+            Button("Clear Search") {
+                searchText = ""
+                selectedCategory = nil
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity).padding(40)
+        .frame(maxWidth: .infinity, minHeight: 260)
+        .padding(40)
+    }
+
+    private func togglePresetExpand(_ id: String) {
+        if expandedPresets.contains(id) { expandedPresets.remove(id) }
+        else { expandedPresets.insert(id) }
+    }
+
+    private func togglePackExpand(_ id: String) {
+        if expandedPacks.contains(id) { expandedPacks.remove(id) }
+        else { expandedPacks.insert(id) }
     }
 }
 
-// MARK: - Template Card
+// MARK: - Preset Pack Card
 
-private struct TemplateCard: View {
-    let template: RuleTemplate
+private struct PresetPackCard: View {
+    let pack: PresetPack
+    let isInstalled: Bool
+    let isRulesExpanded: Bool
+    let onToggleRules: () -> Void
+    let onInstall: () -> Void
+
+    @State private var isHovered = false
+
+    private var accent: Color { packAccentColor(pack.accentColorName) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Header
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(
+                            LinearGradient(
+                                colors: [accent.opacity(0.22), accent.opacity(0.1)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 42, height: 42)
+                    Image(systemName: pack.icon)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(accent)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(pack.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        if pack.recommended {
+                            Label("Recommended", systemImage: "star.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(accent.gradient, in: Capsule())
+                        }
+                    }
+
+                    Text(pack.tagline)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 4)
+            }
+
+            Text(pack.description)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // File Tree Preview
+            if !pack.folderTreePreview.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder.badge.gearshape")
+                            .font(.system(size: 10))
+                            .foregroundStyle(accent)
+                        Text("FOLDER STRUCTURE")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(pack.folderTreePreview.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.primary.opacity(0.85))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.5)
+                )
+            }
+
+            // Collapsible rule list preview
+            if !pack.presets.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button(action: onToggleRules) {
+                        HStack(spacing: 5) {
+                            Image(systemName: isRulesExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                            Text("Includes \(pack.presets.count) rule\(pack.presets.count == 1 ? "" : "s")")
+                                .font(.caption)
+                                .fontWeight(.medium)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if isRulesExpanded {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(pack.presets, id: \.id) { preset in
+                                HStack(spacing: 6) {
+                                    Image(systemName: preset.category.icon)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(preset.category.color)
+                                        .frame(width: 12)
+                                    Text(preset.name)
+                                        .font(.caption2)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text(preset.destinationPreview)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                        }
+                        .padding(.leading, 8)
+                    }
+                }
+            }
+
+            Divider().opacity(0.6)
+
+            // Footer CTA
+            HStack {
+                Text("\(pack.presets.count) rule\(pack.presets.count == 1 ? "" : "s")")
+                    .font(.caption2)
+                    .fontWeight(.medium)
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(accent.opacity(0.11), in: Capsule())
+
+                Spacer()
+
+                if isInstalled {
+                    Label("Installed ✓", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.green.opacity(0.12), in: Capsule())
+                } else {
+                    Button(action: onInstall) {
+                        Label("Install Pack", systemImage: "arrow.down.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            isHovered
+                ? Color(nsColor: .controlBackgroundColor)
+                : Color(nsColor: .controlBackgroundColor).opacity(0.72)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(
+                    isInstalled
+                        ? Color.green.opacity(0.35)
+                        : (isHovered ? accent.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.55)),
+                    lineWidth: isHovered || isInstalled ? 1 : 0.75
+                )
+        )
+        .onHover { isHovered = $0 }
+        .animation(.easeInOut(duration: 0.14), value: isHovered)
+    }
+}
+
+// MARK: - Individual Preset Row Card
+
+private struct PresetRowCard: View {
+    let preset: RulePreset
+    let isInstalled: Bool
     let isExpanded: Bool
     let onToggle: () -> Void
     let onAdd: () -> Void
+
     @State private var isHovered = false
 
     var body: some View {
         VStack(spacing: 0) {
             // Header row
-            Button(action: onToggle) {
-                HStack(spacing: 12) {
-                    // Category icon badge
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(template.category.color.opacity(0.15))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: template.category.icon)
-                            .font(.system(size: 15))
-                            .foregroundStyle(template.category.color)
-                    }
+            HStack(spacing: 12) {
+                Button(action: onToggle) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(preset.category.color.opacity(0.14))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: preset.category.icon)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(preset.category.color)
+                        }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(template.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Text(template.category.rawValue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(preset.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                if isInstalled {
+                                    Label("Added", systemImage: "checkmark.circle.fill")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.green.opacity(0.12), in: Capsule())
+                                }
+                            }
+
+                            HStack(spacing: 6) {
+                                Text(preset.category.displayName)
+                                    .font(.caption2)
+                                    .fontWeight(.medium)
+                                    .foregroundStyle(preset.category.color)
+
+                                Text("·")
+                                    .font(.caption2)
+                                    .foregroundStyle(.quaternary)
+
+                                Text(preset.destinationPreview)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+
+                        Spacer(minLength: 8)
+
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                             .font(.caption2)
-                            .foregroundStyle(template.category.color)
-                            .fontWeight(.medium)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.tertiary)
                     }
-
-                    Spacer()
-
-                    // Stats chips
-                    HStack(spacing: 6) {
-                        statChip("\(template.rule.conditions.count) cond", color: .blue)
-                        statChip("\(template.rule.actions.count) action\(template.rule.actions.count == 1 ? "" : "s")", color: template.category.color)
-                    }
-
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2).fontWeight(.semibold).foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                Button(action: onAdd) {
+                    Text(isInstalled ? "Add Again…" : "Add…")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(isInstalled ? .secondary : preset.category.color)
+                .controlSize(.small)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
 
             if isExpanded {
                 Divider().padding(.horizontal, 10)
 
                 VStack(alignment: .leading, spacing: 12) {
-                    // Description
-                    Text(template.description)
+                    Text(preset.description)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    // Conditions + Actions preview
                     HStack(alignment: .top, spacing: 16) {
-                        // Conditions
-                        if !template.rule.conditions.isEmpty {
+                        if !preset.rule.conditions.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
-                                Label("IF \(template.rule.match == .all ? "ALL" : template.rule.match == .any ? "ANY" : "NONE")",
-                                      systemImage: "questionmark.circle.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.blue)
-                                ForEach(Array(template.rule.conditions.enumerated()), id: \.offset) { _, c in
+                                Label(
+                                    "IF \(preset.rule.match == .all ? "ALL" : preset.rule.match == .any ? "ANY" : "NONE")",
+                                    systemImage: "questionmark.circle.fill"
+                                )
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.blue)
+
+                                ForEach(Array(preset.rule.conditions.enumerated()), id: \.offset) { _, c in
                                     HStack(spacing: 4) {
-                                        Image(systemName: condIcon(c.type)).font(.system(size: 10)).foregroundStyle(.blue).frame(width: 12)
-                                        Text(condSummary(c)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Image(systemName: condIcon(c.type))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.blue)
+                                            .frame(width: 12)
+                                        Text(condSummary(c))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
                                     }
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary).padding(.top, 14)
+                        Image(systemName: "arrow.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 14)
 
-                        // Actions
-                        if !template.rule.actions.isEmpty {
+                        if !preset.rule.actions.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
                                 Label("THEN", systemImage: "bolt.fill")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(template.category.color)
-                                ForEach(Array(template.rule.actions.enumerated()), id: \.offset) { _, a in
+                                    .foregroundStyle(preset.category.color)
+
+                                ForEach(Array(preset.rule.actions.enumerated()), id: \.offset) { _, a in
                                     HStack(spacing: 4) {
-                                        Image(systemName: actionIcon(a.type)).font(.system(size: 10)).foregroundStyle(template.category.color).frame(width: 12)
-                                        Text(actionSummary(a)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Image(systemName: actionIcon(a.type))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(preset.category.color)
+                                            .frame(width: 12)
+                                        Text(actionSummary(a))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
                                     }
                                 }
                             }
@@ -575,61 +659,61 @@ private struct TemplateCard: View {
                         }
                     }
 
-                    // Footer
                     HStack {
-                        Label("Suggested: \(template.suggestedPath)", systemImage: "folder")
-                            .font(.caption2).foregroundStyle(.tertiary)
+                        Label("Watches: \(preset.suggestedPath)", systemImage: "folder")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
                         Spacer()
-                        Button { onAdd() } label: {
-                            Label("Add to Config", systemImage: "plus.circle.fill")
+                        Button(action: onAdd) {
+                            Label("Add to Folder…", systemImage: "plus.circle.fill")
                                 .font(.system(size: 12, weight: .medium))
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(template.category.color)
+                        .tint(preset.category.color)
                         .controlSize(.small)
                     }
                 }
-                .padding(.horizontal, 14).padding(.bottom, 12).padding(.top, 8)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+                .padding(.top, 8)
             }
         }
         .background(
-            isHovered ? Color(NSColor.controlBackgroundColor) : Color(NSColor.controlBackgroundColor).opacity(0.7)
+            isHovered
+                ? Color(nsColor: .controlBackgroundColor)
+                : Color(nsColor: .controlBackgroundColor).opacity(0.7)
         )
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(isHovered ? template.category.color.opacity(0.35) : Color(NSColor.separatorColor).opacity(0.5),
-                        lineWidth: 0.75)
+                .stroke(
+                    isHovered
+                        ? preset.category.color.opacity(0.35)
+                        : Color(nsColor: .separatorColor).opacity(0.5),
+                    lineWidth: 0.75
+                )
         )
         .onHover { isHovered = $0 }
         .animation(.easeInOut(duration: 0.12), value: isHovered)
     }
 
-    private func statChip(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(color.opacity(0.1), in: Capsule())
-    }
-
     private func condIcon(_ t: ConditionType) -> String {
         switch t {
-        case .name, .fullName:       "textformat.characters"
-        case .ext:                   "doc.badge.ellipsis"
-        case .size:                  "scalemass"
-        case .age, .currentTime:     "clock"
-        case .kind:                  "folder"
-        case .script, .passesAppleScript, .passesJavaScript: "terminal"
-        case .tags:                  "tag"
-        case .colorLabel:            "paintpalette"
-        case .comment:               "text.bubble"
-        case .locked:                "lock"
-        case .contents:              "doc.text.magnifyingglass"
-        case .sourceURL:             "link"
-        case .subfolderDepth:        "arrow.down.right"
-        case .subItemCount:          "number.square"
-        case .anyFile:               "asterisk"
+        case .name, .fullName:       return "textformat.characters"
+        case .ext:                   return "doc.badge.ellipsis"
+        case .size:                  return "scalemass"
+        case .age, .currentTime:     return "clock"
+        case .kind:                  return "folder"
+        case .script, .passesAppleScript, .passesJavaScript: return "terminal"
+        case .tags:                  return "tag"
+        case .colorLabel:            return "paintpalette"
+        case .comment:               return "text.bubble"
+        case .locked:                return "lock"
+        case .contents:              return "doc.text.magnifyingglass"
+        case .sourceURL:             return "link"
+        case .subfolderDepth:        return "arrow.down.right"
+        case .subItemCount:          return "number.square"
+        case .anyFile:               return "asterisk"
         }
     }
 
@@ -638,56 +722,104 @@ private struct TemplateCard: View {
         case .name, .fullName:
             if let s = c.contains   { return "name contains \"\(s)\"" }
             if let g = c.glob       { return "name matches \"\(g)\"" }
+            if let g = c.notGlob    { return "name does not match \"\(g)\"" }
             if let r = c.regex      { return "name ~ /\(r)/" }
             if let s = c.startsWith { return "name starts with \"\(s)\"" }
             if let s = c.endsWith   { return "name ends with \"\(s)\"" }
+            if let e = c.equals     { return "name is \"\(e)\"" }
             return "name condition"
         case .ext:
             if let l = c.oneOf      { return "ext in [\(l.joined(separator: ", "))]" }
             if let e = c.equals     { return "ext is .\(e)" }
+            if let n = c.not        { return "ext ≠ .\(n)" }
             return "extension condition"
         case .age:
             if let s = c.olderThan  { return "older than \(s)" }
-            if let s = c.newerThan  { return "newer than \(s)" }
+            if let s = c.newerThan  { return "within last \(s)" }
             return "age condition"
-        case .kind:   return "is a \(c.equals ?? "file")"
-        case .script: return "script condition"
+        case .kind:
+            if let n = c.not        { return "is not a \(n)" }
+            return "is a \(c.equals ?? "file")"
+        case .script, .passesAppleScript, .passesJavaScript:
+            return "script condition"
         case .size:
             if let s = c.lte        { return "size ≤ \(s)" }
             if let s = c.gt         { return "size > \(s)" }
+            if let s = c.gte        { return "size ≥ \(s)" }
+            if let s = c.lt         { return "size < \(s)" }
             return "size condition"
-        case .tags:   return "has tags"
-        default:      return "\(c.type.rawValue) condition"
+        case .tags:
+            return "tags: \(c.oneOf?.joined(separator: ", ") ?? c.equals ?? "any")"
+        case .sourceURL:
+            if let s = c.contains   { return "downloaded from \"\(s)\"" }
+            return "source URL condition"
+        case .contents:
+            if let s = c.contains   { return "contents contain \"\(s)\"" }
+            if let r = c.regex      { return "contents ~ /\(r)/" }
+            return "contents condition"
+        case .subItemCount:
+            if let n = c.fileCount  { return "contains \(n) items" }
+            return "sub-item count condition"
+        default:
+            return "\(c.type.rawValue) condition"
         }
     }
 
     private func actionIcon(_ t: ActionType) -> String {
         switch t {
-        case .move:    "arrow.right.circle.fill"
-        case .fileCopy: "doc.on.doc.fill"
-        case .rename:  "pencil.circle.fill"
-        case .trash:   "trash.circle.fill"
-        case .delete:  "xmark.circle.fill"
-        case .run, .runJavaScript, .runAutomator: "terminal.fill"
-        case .notify:  "bell.fill"
-        case .log:     "doc.text.fill"
-        case .openWith: "arrow.up.forward.app.fill"
-        default:       "bolt.fill"
+        case .move:              return "arrow.right.circle.fill"
+        case .fileCopy:          return "doc.on.doc.fill"
+        case .rename:            return "pencil.circle.fill"
+        case .trash:             return "trash.circle.fill"
+        case .delete:            return "xmark.circle.fill"
+        case .run, .runJavaScript, .runAutomator: return "terminal.fill"
+        case .notify:            return "bell.fill"
+        case .log:               return "doc.text.fill"
+        case .openWith:          return "arrow.up.forward.app.fill"
+        case .addTags:           return "tag.fill"
+        case .removeTags:        return "tag.slash.fill"
+        case .setColorLabel:     return "paintpalette.fill"
+        case .addComment:        return "text.bubble.fill"
+        case .toggleExtension:   return "eye.slash.fill"
+        case .toggleLock:        return "lock.fill"
+        case .makeAlias:         return "link.badge.plus"
+        case .showInFinder:      return "magnifyingglass.circle.fill"
+        case .archive:           return "archivebox.fill"
+        case .unarchive:         return "archivebox"
+        case .importMusic:       return "music.note"
+        case .importPhotos:      return "photo.fill"
+        case .importTV:          return "tv.fill"
+        case .continueMatching:  return "arrow.down.circle.fill"
         }
     }
 
     private func actionSummary(_ a: Action) -> String {
         switch a.type {
-        case .move:    return "Move → \(a.to.map { shortPath($0) } ?? "?")"
-        case .fileCopy: return "Copy → \(a.to.map { shortPath($0) } ?? "?")"
-        case .rename:  return "Rename → \(a.to ?? "?")"
-        case .trash:   return "Move to Trash"
-        case .delete:  return "Delete permanently"
-        case .run:     return "Run: \((a.command ?? "").prefix(40))"
-        case .notify:  return "Notify: \(a.message ?? "")"
-        case .log:     return "Log: \(a.message ?? "file path")"
-        case .openWith: return a.with.map { "Open with \($0)" } ?? "Open"
-        default:       return a.type.rawValue
+        case .move:              return "Move → \(a.to.map { shortPath($0) } ?? "?")"
+        case .fileCopy:          return "Copy → \(a.to.map { shortPath($0) } ?? "?")"
+        case .rename:            return "Rename → \(a.to ?? "?")"
+        case .trash:             return "Move to Trash"
+        case .delete:            return "Delete permanently"
+        case .run:               return "Run: \((a.command ?? "").prefix(44))"
+        case .runJavaScript:     return "Run JavaScript"
+        case .runAutomator:      return "Run Automator"
+        case .notify:            return "Notify: \(a.message ?? "")"
+        case .log:               return "Log: \(a.message ?? "file path")"
+        case .openWith:          return a.with.map { "Open with \($0)" } ?? "Open"
+        case .addTags:           return "Add tags: \(a.tags?.joined(separator: ", ") ?? a.message ?? "")"
+        case .removeTags:        return "Remove tags: \(a.tags?.joined(separator: ", ") ?? a.message ?? "")"
+        case .setColorLabel:     return "Set color label"
+        case .addComment:        return "Add comment: \(a.message ?? "")"
+        case .toggleExtension:   return "Toggle extension visibility"
+        case .toggleLock:        return "Toggle lock"
+        case .makeAlias:         return "Make alias → \(a.to.map { shortPath($0) } ?? "same folder")"
+        case .showInFinder:      return "Show in Finder"
+        case .archive:           return "Archive to zip"
+        case .unarchive:         return "Unarchive"
+        case .importMusic:       return "Import into Music"
+        case .importPhotos:      return "Import into Photos"
+        case .importTV:          return "Import into TV"
+        case .continueMatching:  return "Continue matching rules"
         }
     }
 
@@ -696,97 +828,140 @@ private struct TemplateCard: View {
     }
 }
 
-// MARK: - Add Template Sheet
+// MARK: - Add Preset Sheet
 
-private struct AddTemplateSheet: View {
-    let template: RuleTemplate
+private struct AddPresetSheet: View {
+    let preset: RulePreset
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedPath: String = ""
-    private var suggestedFolders: [(name: String, path: String)] {
-        var base: [(String, String)] = []
-        // Watched folders first
-        for w in state.config.watch { base.append((shortPath(w.path), w.path)) }
-        // Common
-        for f in [("Desktop","~/Desktop"),("Downloads","~/Downloads"),("Documents","~/Documents"),
-                  ("Developer","~/Developer"),("Pictures","~/Pictures"),("Movies","~/Movies")] {
-            if !base.contains(where: { $0.1 == f.1 }) &&
-               FileManager.default.fileExists(atPath: (f.1 as NSString).expandingTildeInPath) {
-                base.append(f)
+
+    private var commonFolders: [(name: String, path: String)] {
+        var list: [(String, String)] = []
+        let candidates = [
+            ("Desktop", "~/Desktop"),
+            ("Downloads", "~/Downloads"),
+            ("Documents", "~/Documents"),
+            ("Developer", "~/Developer"),
+            ("Pictures", "~/Pictures"),
+            ("Movies", "~/Movies"),
+        ]
+        for f in candidates {
+            if !state.config.watch.contains(where: { $0.path == f.1 }) &&
+                FileManager.default.fileExists(atPath: (f.1 as NSString).expandingTildeInPath) {
+                list.append(f)
             }
         }
-        return base
+        return list
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            // Header
+        VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10).fill(template.category.color.opacity(0.15)).frame(width: 44, height: 44)
-                    Image(systemName: template.category.icon).font(.system(size: 20)).foregroundStyle(template.category.color)
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(preset.category.color.opacity(0.15))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: preset.category.icon)
+                        .font(.system(size: 20))
+                        .foregroundStyle(preset.category.color)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(template.name).font(.headline)
-                    Text(template.category.rawValue).font(.caption).foregroundStyle(template.category.color)
+                    Text(preset.name).font(.headline)
+                    Text(preset.category.displayName)
+                        .font(.caption)
+                        .foregroundStyle(preset.category.color)
                 }
             }
 
-            Text(template.description).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(preset.description)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.right.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(preset.category.color)
+                Text(preset.destinationPreview)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
 
             Divider()
 
-            // Folder picker
             VStack(alignment: .leading, spacing: 8) {
-                Text("Add this rule to:").font(.system(size: 13, weight: .medium))
+                Text("Watch folder for this rule:")
+                    .font(.system(size: 13, weight: .medium))
+
                 HStack(spacing: 8) {
                     Picker("", selection: $selectedPath) {
                         if !state.config.watch.isEmpty {
                             Section("Watched Folders") {
-                                ForEach(state.config.watch) { w in Text(shortPath(w.path)).tag(w.path) }
+                                ForEach(state.config.watch) { w in
+                                    Text(shortPath(w.path)).tag(w.path)
+                                }
                             }
                         }
                         Section("Common Folders") {
-                            ForEach(suggestedFolders, id: \.1) { name, path in Text(name).tag(path) }
+                            ForEach(commonFolders, id: \.1) { name, path in
+                                Text(name).tag(path)
+                            }
+                        }
+                        if !selectedPath.isEmpty &&
+                            !state.config.watch.contains(where: { $0.path == selectedPath }) &&
+                            !commonFolders.contains(where: { $0.1 == selectedPath }) {
+                            Section("Selected") {
+                                Text(shortPath(selectedPath)).tag(selectedPath)
+                            }
                         }
                     }
-                    .frame(width: 220)
+                    .frame(width: 240)
+
                     Button("Browse…") {
                         let panel = NSOpenPanel()
-                        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.prompt = "Select"
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.prompt = "Select"
                         if panel.runModal() == .OK, let url = panel.url {
                             let home = FileManager.default.homeDirectoryForCurrentUser.path
                             selectedPath = url.path.hasPrefix(home + "/")
-                                ? "~" + String(url.path.dropFirst(home.count)) : url.path
+                                ? "~" + String(url.path.dropFirst(home.count))
+                                : url.path
                         }
                     }
                     .buttonStyle(.bordered)
                 }
-                Text("The rule will be added to the watcher for this folder. A new watcher will be created if needed.")
-                    .font(.caption).foregroundStyle(.tertiary)
+
+                Text("Adds the rule to this folder's watcher (or creates a new watcher automatically).")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
 
             Spacer()
 
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Add Rule") {
-                    state.addRule(template.rule, toFolderPath: selectedPath)
+                    state.installPreset(preset, toFolderPath: selectedPath)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(template.category.color)
+                .tint(preset.category.color)
                 .keyboardShortcut(.defaultAction)
                 .disabled(selectedPath.isEmpty)
             }
         }
         .padding(24)
-        .frame(width: 460, height: 360)
+        .frame(width: 480, height: 390)
         .onAppear {
-            // Pre-select the suggested path if it's watched, otherwise use it as-is
-            let suggested = template.suggestedPath
+            let suggested = preset.suggestedPath
             selectedPath = state.config.watch.first(where: { $0.path == suggested })?.path ?? suggested
         }
     }

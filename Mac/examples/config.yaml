@@ -1,25 +1,32 @@
 # Doumi configuration — copy to ~/.config/doumi/config.yaml
+# Quick start: run `doumi init` or pick a Preset Pack from the menu bar app.
 #
-# Template variables available in `to:` and `message:` fields:
-#   {filename}      full filename with extension
-#   {name} / {stem} filename without extension
-#   {ext}           extension (no dot)
-#   {year}          4-digit year (from file modification date)
-#   {month}         2-digit month
-#   {day}           2-digit day
-#   {date}          YYYY-MM-DD
-#   {time}          HH-MM-SS
-#   {hour} {minute} time components
-#   {created_year}  same but from creation date
-#   {size}          file size in bytes
+# Template variables available in `to:`, `message:`, and `command:` fields:
+#   {filename}       full filename with extension (e.g. invoice-2026.pdf)
+#   {name} / {stem}  filename without extension
+#   {ext}            file extension without leading dot
+#   {year}           4-digit year (modification date)
+#   {month}          2-digit month (01–12)
+#   {month_name}     full month name (e.g. January)
+#   {quarter}        calendar quarter (Q1–Q4)
+#   {day}            2-digit day (01–31)
+#   {date}           YYYY-MM-DD
+#   {time}           HH-MM-SS
+#   {hour} {minute}  2-digit time components
+#   {created_year}   4-digit year (creation date; also {created_month}, {created_day}, {created_date})
+#   {size}           file size in bytes
+#   {kind}           file kind (file, directory, symlink)
+#   {parent}         parent folder name
+#   {domain}         download source domain (from macOS WhereFroms metadata)
 
 global:
-  dry_run: false      # set to true to preview without making changes
-  log_level: info     # debug | info | warn | error
+  dry_run: false            # set true (or run `doumi run --dry-run`) to preview without moving files
+  log_level: info           # debug | info | warn | error
+  ignore_in_progress: true  # skip partial downloads (.download, .crdownload, .part, .tmp)
 
-# ─── Desktop ──────────────────────────────────────────────────────────────────
 watch:
-  - name: Desktop Cleanup
+  # ─── Desktop: Zero-Clutter Media ───────────────────────────────────────────
+  - name: Desktop Zero-Clutter
     path: ~/Desktop
     recursive: false
     rules:
@@ -30,115 +37,134 @@ watch:
           - type: name
             starts_with: "Screenshot"
           - type: extension
-            one_of: [png, jpg, jpeg]
+            one_of: [png, jpg, jpeg, heic]
         actions:
+          - type: add_tags
+            message: "Screenshot"
           - type: move
             to: ~/Pictures/Screenshots/{year}-{month}/
+            on_conflict: rename
           - type: notify
-            message: "Moved {filename} to Screenshots"
+            title: "Desktop Cleanup"
+            message: "Filed screenshot {filename}"
 
-      - name: Remove Desktop .DS_Store
+      - name: Sort Screen Recordings
+        match: all
         conditions:
           - type: name
-            is: .DS_Store
+            starts_with: "Screen Recording"
+          - type: extension
+            one_of: [mov, mp4]
         actions:
-          - type: delete
+          - type: add_tags
+            message: "Recording"
+          - type: move
+            to: ~/Movies/Screen Recordings/{year}-{month}/
+            on_conflict: rename
+          - type: notify
+            title: "Desktop Cleanup"
+            message: "Filed recording {filename}"
 
-# ─── Downloads ────────────────────────────────────────────────────────────────
+  # ─── Downloads: Smart macOS File-Tree Triage ───────────────────────────────
   - name: Downloads Organizer
     path: ~/Downloads
     recursive: false
     rules:
 
-      - name: Move Disk Images to Installers
+      - name: File Receipts & Invoices
+        match: all
         conditions:
           - type: extension
-            one_of: [dmg, pkg, iso]
+            one_of: [pdf, csv, xlsx, xls, pages, docx]
+          - type: name
+            regex: "(?i)(invoice|receipt|statement|payment|bill[-_]\\d+)"
         actions:
+          - type: add_tags
+            message: "Finance"
           - type: move
-            to: ~/Downloads/Installers/
+            to: ~/Documents/Finance/Receipts/{year}/
+            on_conflict: rename
+          - type: notify
+            title: "Finance Organizer"
+            message: "Filed {filename} → Finance/Receipts/{year}"
 
-      - name: Archive PDFs older than 7 days
+      - name: Sort Documents
+        match: all
         conditions:
           - type: extension
-            is: pdf
-          - type: age
-            older_than: 7d
+            one_of: [pdf, doc, docx, pages, xls, xlsx, numbers, csv, ppt, pptx, key, txt, md, rtf]
         actions:
           - type: move
-            to: ~/Documents/PDFs/{year}/
+            to: ~/Documents/Sorted/{year}/{month}/
             on_conflict: rename
 
-      - name: Move ZIP archives
+      - name: Sort Images
+        match: all
         conditions:
           - type: extension
-            one_of: [zip, tar, gz, bz2, 7z, rar]
+            one_of: [png, jpg, jpeg, gif, webp, heic, svg, tiff]
         actions:
           - type: move
-            to: ~/Downloads/Archives/
+            to: ~/Pictures/Downloads/{year}/{month}/
+            on_conflict: rename
 
-      - name: Move Videos
+      - name: Sort Videos
+        match: all
         conditions:
           - type: extension
             one_of: [mp4, mov, mkv, avi, m4v, webm]
         actions:
           - type: move
-            to: ~/Movies/Downloads/
+            to: ~/Movies/Downloads/{year}/
+            on_conflict: rename
 
-      - name: Trash tiny files older than 30 days
+      - name: Sort Audio
         match: all
         conditions:
-          - type: kind
-            is: file
-          - type: size
-            lt: 1kb
+          - type: extension
+            one_of: [mp3, m4a, wav, flac, aac, ogg]
+        actions:
+          - type: move
+            to: ~/Music/Downloads/
+            on_conflict: rename
+
+      - name: Collect Installers
+        match: all
+        conditions:
+          - type: extension
+            one_of: [dmg, pkg, iso]
+        actions:
+          - type: add_tags
+            message: "Installer"
+          - type: move
+            to: ~/Downloads/Installers/
+            on_conflict: rename
+
+      - name: Organize Archives
+        match: all
+        conditions:
+          - type: extension
+            one_of: [zip, tar, gz, tgz, bz2, xz, 7z, rar]
+        actions:
+          - type: move
+            to: ~/Downloads/Archives/{year}-{month}/
+            on_conflict: rename
+
+  # ─── Installers: Auto-Trash Stale Disk Images After 14 Days ────────────────
+  - name: Stale Installer Cleanup
+    path: ~/Downloads/Installers
+    recursive: false
+    rules:
+
+      - name: Trash Installers Older Than 14 Days
+        match: all
+        conditions:
+          - type: extension
+            one_of: [dmg, pkg, iso]
           - type: age
-            older_than: 30d
+            older_than: 14d
         actions:
           - type: trash
           - type: notify
-            message: "Trashed small stale file: {filename}"
-
-# ─── Advanced example: run a shell script ────────────────────────────────────
-  - name: Incoming Processor
-    path: ~/incoming-port
-    recursive: false
-    rules:
-
-      - name: Process new text files with custom script
-        conditions:
-          - type: extension
-            is: txt
-          - type: age
-            newer_than: 5s   # recently added
-        actions:
-          - type: run
-            command: 'echo "New file arrived: $DOUMI_FILE" >> ~/incoming-port/log.txt'
-          - type: move
-            to: ~/incoming-port/processed/
-
-      - name: Skip hidden files
-        conditions:
-          - type: name
-            starts_with: "."
-        actions:
-          - type: log
-            message: "Ignoring hidden file: {filename}"
-
-# ─── Script-based condition example ──────────────────────────────────────────
-  - name: Large File Watcher
-    path: ~/Downloads
-    recursive: false
-    rules:
-
-      - name: Alert on very large downloads
-        conditions:
-          - type: size
-            gt: 2gb
-          - type: kind
-            is: file
-        actions:
-          - type: notify
-            title: "Large File Downloaded"
-            message: "{filename} ({size} bytes)"
-          - type: log
+            title: "Downloads Cleaned"
+            message: "Trashed stale installer: {filename}"

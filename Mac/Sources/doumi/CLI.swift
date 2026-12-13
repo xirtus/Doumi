@@ -8,8 +8,16 @@ struct Doumi: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "doumi",
         abstract: "File automation daemon for macOS — open source Hazel alternative",
-        version: "0.1.0",
-        subcommands: [Watch.self, Run.self, Validate.self, Install.self, Uninstall.self],
+        version: "0.2.0",
+        subcommands: [
+            Watch.self,
+            Run.self,
+            Validate.self,
+            Presets.self,
+            Init.self,
+            Install.self,
+            Uninstall.self,
+        ],
         defaultSubcommand: Watch.self
     )
 }
@@ -123,7 +131,7 @@ struct Run: ParsableCommand {
 
 struct Validate: ParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Check config file for syntax errors"
+        abstract: "Validate config syntax, regexes, sizes, durations, and actions"
     )
 
     @OptionGroup var opts: SharedOptions
@@ -131,19 +139,175 @@ struct Validate: ParsableCommand {
     func run() throws {
         let url = opts.resolvedConfigURL()
         let cfg = try opts.loadConfig()
+        let issues = cfg.validate()
 
-        print("✓ Config OK: \(url.path)")
+        let errors = issues.filter { $0.severity == .error }
+        let warnings = issues.filter { $0.severity == .warning }
+
+        print("Config: \(url.path)")
         print("  \(cfg.watch.count) watcher(s)")
         for w in cfg.watch {
             let name = w.name ?? w.path
             let status = w.enabled ? "enabled" : "disabled"
-            print("  • \(name) [\(status)] — \(w.rules.count) rule(s)")
+            print("  • \(name) (\(w.path)) [\(status)] — \(w.rules.count) rule(s)")
             for r in w.rules {
                 let rname = r.name ?? "<unnamed>"
                 let rs = r.enabled ? "" : " [disabled]"
                 print("    - \(rname)\(rs): \(r.conditions.count) condition(s), \(r.actions.count) action(s)")
             }
         }
+
+        if !errors.isEmpty {
+            print("\nErrors (\(errors.count)):")
+            for issue in errors {
+                print("  ✗ [error] \(issue.context): \(issue.message)")
+            }
+        }
+
+        if !warnings.isEmpty {
+            print("\nWarnings (\(warnings.count)):")
+            for issue in warnings {
+                print("  ⚠ [warning] \(issue.context): \(issue.message)")
+            }
+        }
+
+        if !errors.isEmpty {
+            print("\n✗ Validation failed with \(errors.count) error(s) and \(warnings.count) warning(s).")
+            throw ExitCode.failure
+        } else if !warnings.isEmpty {
+            print("\n✓ Config valid with \(warnings.count) warning(s).")
+        } else {
+            print("\n✓ Config OK — 0 errors, 0 warnings.")
+        }
+    }
+}
+
+// MARK: - presets
+
+struct Presets: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Browse curated preset packs and individual rule presets"
+    )
+
+    @Flag(name: .shortAndLong, help: "List all individual rule presets grouped by category")
+    var all: Bool = false
+
+    func run() throws {
+        if all {
+            print("Doumi Rule Presets (\(PresetLibrary.allPresets.count) total)\n")
+            for category in PresetCategory.allCases {
+                let items = PresetLibrary.presets(in: category)
+                guard !items.isEmpty else { continue }
+                print("── \(category.rawValue) (\(items.count))")
+                for preset in items {
+                    print("  • \(preset.id) — \(preset.name)")
+                    print("      \(preset.suggestedPath) → \(preset.destinationPreview)")
+                    print("      \(preset.description)")
+                }
+                print("")
+            }
+            return
+        }
+
+        print("Doumi Preset Packs (\(PresetLibrary.allPacks.count) curated workflows)\n")
+        for pack in PresetLibrary.allPacks {
+            let badge = pack.recommended ? " [Recommended]" : ""
+            print("  \(pack.id) — \(pack.name)\(badge) (\(pack.presets.count) rules)")
+            print("    \(pack.tagline)")
+            print("    Folder tree:")
+            for line in pack.folderTreePreview {
+                print("      \(line)")
+            }
+            print("")
+        }
+        print("Quick start:")
+        print("  doumi init                          # initialize with 'essentials'")
+        print("  doumi init --pack essentials --pack developer")
+        print("  doumi presets --all                 # list all \(PresetLibrary.allPresets.count) individual presets")
+    }
+}
+
+// MARK: - init
+
+struct Init: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "init",
+        abstract: "Generate a starter config.yaml from one or more preset packs"
+    )
+
+    @Option(name: .shortAndLong, help: "Config file path (defaults to ~/.config/doumi/config.yaml)")
+    var config: String?
+
+    @Option(
+        name: .shortAndLong,
+        help: "Preset pack ID to install (repeatable; defaults to 'essentials')"
+    )
+    var pack: [String] = []
+
+    @Flag(name: .shortAndLong, help: "Overwrite an existing config file")
+    var force: Bool = false
+
+    @Flag(name: .shortAndLong, help: "Print generated YAML without writing to disk")
+    var dryRun: Bool = false
+
+    func run() throws {
+        let targetURL: URL = {
+            if let c = config {
+                return URL(filePath: (c as NSString).expandingTildeInPath)
+            }
+            return DoumiConfig.defaultConfigURL()
+        }()
+
+        let requestedIDs = pack.isEmpty ? ["essentials"] : pack.map { $0.lowercased() }
+        let availableIDs = PresetLibrary.allPacks.map(\.id).joined(separator: ", ")
+
+        var selectedPacks: [PresetPack] = []
+        for id in requestedIDs {
+            guard let found = PresetLibrary.pack(id: id) else {
+                throw ValidationError("Unknown preset pack '\(id)'. Available packs: \(availableIDs)")
+            }
+            if !selectedPacks.contains(where: { $0.id == found.id }) {
+                selectedPacks.append(found)
+            }
+        }
+
+        if !dryRun && !force && FileManager.default.fileExists(atPath: targetURL.path) {
+            throw ValidationError("Config already exists at \(targetURL.path). Pass --force to overwrite.")
+        }
+
+        var cfg = DoumiConfig()
+        var totalRulesAdded = 0
+        for p in selectedPacks {
+            totalRulesAdded += PresetLibrary.applyPack(p, to: &cfg)
+        }
+
+        let yaml = try cfg.toYAML()
+        if dryRun {
+            print(yaml)
+            return
+        }
+
+        let parentDir = targetURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        try yaml.write(to: targetURL, atomically: true, encoding: .utf8)
+
+        let packNames = selectedPacks.map { "\($0.name) (\($0.id))" }.joined(separator: ", ")
+        print("✓ Created config: \(targetURL.path)")
+        print("  Packs:    \(packNames)")
+        print("  Watchers: \(cfg.watch.count) | Rules: \(totalRulesAdded)")
+
+        print("\nFolder tree:")
+        var seenLines: Set<String> = []
+        for p in selectedPacks {
+            for line in p.folderTreePreview where seenLines.insert(line).inserted {
+                print("  • \(line)")
+            }
+        }
+
+        print("\nNext steps:")
+        print("  doumi validate                      # inspect & verify your rules")
+        print("  doumi run --dry-run                 # preview what would move")
+        print("  doumi watch                         # start watching in foreground")
     }
 }
 

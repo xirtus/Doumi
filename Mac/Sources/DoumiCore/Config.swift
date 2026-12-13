@@ -27,9 +27,13 @@ public struct GlobalConfig: Codable, Sendable {
     public var dryRun: Bool = false
     public var logLevel: LogLevel = .info
     public var trash: TrashSettings = .init()
+    public var ignoreInProgress: Bool = true
     public init() {}
     enum CodingKeys: String, CodingKey {
-        case dryRun = "dry_run"; case logLevel = "log_level"; case trash
+        case dryRun = "dry_run"
+        case logLevel = "log_level"
+        case trash
+        case ignoreInProgress = "ignore_in_progress"
     }
 }
 
@@ -125,7 +129,13 @@ public enum ConditionType: String, Codable, Sendable {
     case passesAppleScript = "passes_applescript"
     case passesJavaScript  = "passes_javascript"
 }
-public enum AgeBasis: String, Codable, Sendable { case modified, created }
+
+public enum AgeBasis: String, Codable, CaseIterable, Sendable {
+    case modified
+    case created
+    case added
+    case lastOpened = "last_opened"
+}
 
 // MARK: - Actions
 
@@ -134,20 +144,30 @@ public struct Action: Codable, Sendable {
     public var to: String?; public var createDirs: Bool?; public var onConflict: ConflictStrategy?
     public var command: String?; public var message: String?; public var title: String?
     public var with: String?
+    public var tags: [String]?
+    public var colorLabel: Int?
+
     public init(type: ActionType) { self.type = type }
+
     enum CodingKeys: String, CodingKey {
-        case type, to, message, title, with, command
-        case createDirs = "create_dirs"; case onConflict = "on_conflict"
+        case type, to, message, title, with, command, tags
+        case createDirs = "create_dirs"
+        case onConflict = "on_conflict"
+        case colorLabel = "color_label"
     }
 }
 
 public enum ActionType: String, Codable, Sendable {
     case move; case fileCopy = "copy"; case rename; case trash; case delete
     case run; case notify; case log; case openWith = "open"
+    case addTags         = "add_tags"
     case removeTags      = "remove_tags"
+    case setColorLabel   = "set_color_label"
     case addComment      = "add_comment"
     case toggleExtension = "toggle_extension"
     case toggleLock      = "toggle_lock"
+    case makeAlias       = "make_alias"
+    case showInFinder    = "show_in_finder"
     case archive
     case unarchive
     case importMusic     = "import_music"
@@ -157,7 +177,68 @@ public enum ActionType: String, Codable, Sendable {
     case runAutomator    = "run_automator"
     case continueMatching = "continue_matching"
 }
+
 public enum ConflictStrategy: String, Codable, Sendable { case rename, skip, overwrite, error }
+
+// MARK: - Validation & Execution Events
+
+public struct ValidationIssue: Sendable, Identifiable {
+    public let id: UUID
+    public enum Severity: String, Sendable {
+        case warning, error
+    }
+    public let severity: Severity
+    public let message: String
+    public let context: String
+
+    public init(id: UUID = UUID(), severity: Severity, message: String, context: String) {
+        self.id = id
+        self.severity = severity
+        self.message = message
+        self.context = context
+    }
+}
+
+public struct ExecutionEvent: Identifiable, Sendable {
+    public let id: UUID
+    public let timestamp: Date
+    public let watcherName: String
+    public let ruleName: String
+    public let actionType: ActionType
+    public let sourceURL: URL
+    public let destinationURL: URL?
+    public let dryRun: Bool
+    public let succeeded: Bool
+    public let message: String
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        watcherName: String,
+        ruleName: String,
+        actionType: ActionType,
+        sourceURL: URL,
+        destinationURL: URL? = nil,
+        dryRun: Bool,
+        succeeded: Bool,
+        message: String
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.watcherName = watcherName
+        self.ruleName = ruleName
+        self.actionType = actionType
+        self.sourceURL = sourceURL
+        self.destinationURL = destinationURL
+        self.dryRun = dryRun
+        self.succeeded = succeeded
+        self.message = message
+    }
+
+    public var canUndo: Bool {
+        !dryRun && succeeded && (actionType == .move || actionType == .rename) && destinationURL != nil
+    }
+}
 
 // MARK: - Custom decoders
 
@@ -179,15 +260,17 @@ extension DoumiConfig {
 extension GlobalConfig {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        dryRun   = try c.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
-        logLevel = try c.decodeIfPresent(LogLevel.self, forKey: .logLevel) ?? .info
-        trash    = try c.decodeIfPresent(TrashSettings.self, forKey: .trash) ?? .init()
+        dryRun           = try c.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
+        logLevel         = try c.decodeIfPresent(LogLevel.self, forKey: .logLevel) ?? .info
+        trash            = try c.decodeIfPresent(TrashSettings.self, forKey: .trash) ?? .init()
+        ignoreInProgress = try c.decodeIfPresent(Bool.self, forKey: .ignoreInProgress) ?? true
     }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(dryRun, forKey: .dryRun)
         try c.encode(logLevel, forKey: .logLevel)
+        try c.encode(ignoreInProgress, forKey: .ignoreInProgress)
         if trash != TrashSettings() {
             try c.encode(trash, forKey: .trash)
         }
@@ -268,6 +351,112 @@ extension Action {
         try c.encodeIfPresent(message, forKey: .message)
         try c.encodeIfPresent(title, forKey: .title)
         try c.encodeIfPresent(with, forKey: .with)
+        try c.encodeIfPresent(tags, forKey: .tags)
+        try c.encodeIfPresent(colorLabel, forKey: .colorLabel)
+    }
+}
+
+// MARK: - Validation
+
+extension DoumiConfig {
+    public func validate() -> [ValidationIssue] {
+        var issues: [ValidationIssue] = []
+        let fm = FileManager.default
+        var seenPaths: Set<String> = []
+
+        for watcher in watch {
+            let watcherLabel = watcher.name ?? watcher.path
+            let expanded = (watcher.path as NSString).expandingTildeInPath
+            let standardized = URL(filePath: expanded).standardizedFileURL.path
+
+            if !fm.fileExists(atPath: expanded) {
+                issues.append(ValidationIssue(
+                    severity: .warning,
+                    message: "Watched path does not exist: \(watcher.path)",
+                    context: watcherLabel
+                ))
+            }
+
+            if !seenPaths.insert(standardized).inserted {
+                issues.append(ValidationIssue(
+                    severity: .warning,
+                    message: "Duplicate watched path: \(watcher.path)",
+                    context: watcherLabel
+                ))
+            }
+
+            for rule in watcher.rules {
+                let ruleLabel = rule.name ?? "<unnamed>"
+                let ruleContext = "\(watcherLabel) › \(ruleLabel)"
+
+                if rule.actions.isEmpty {
+                    issues.append(ValidationIssue(
+                        severity: .warning,
+                        message: "Rule has no actions",
+                        context: ruleContext
+                    ))
+                }
+
+                for cond in rule.conditions {
+                    if let pattern = cond.regex {
+                        do {
+                            _ = try Regex(pattern)
+                        } catch {
+                            issues.append(ValidationIssue(
+                                severity: .error,
+                                message: "Invalid regex pattern '\(pattern)': \(error.localizedDescription)",
+                                context: ruleContext
+                            ))
+                        }
+                    }
+
+                    if cond.type == .size {
+                        for (field, value) in [("gt", cond.gt), ("lt", cond.lt), ("gte", cond.gte), ("lte", cond.lte)] {
+                            if let s = value, parseBytes(s) == nil {
+                                issues.append(ValidationIssue(
+                                    severity: .error,
+                                    message: "Invalid size string '\(s)' in '\(field)'",
+                                    context: ruleContext
+                                ))
+                            }
+                        }
+                    }
+
+                    for (field, value) in [
+                        ("older_than", cond.olderThan),
+                        ("newer_than", cond.newerThan),
+                        ("in_the_next", cond.inTheNext),
+                        ("not_in_the_next", cond.notInTheNext),
+                    ] {
+                        if let s = value, parseDurationSeconds(s) == nil {
+                            issues.append(ValidationIssue(
+                                severity: .error,
+                                message: "Invalid duration string '\(s)' in '\(field)'",
+                                context: ruleContext
+                            ))
+                        }
+                    }
+                }
+
+                for action in rule.actions {
+                    switch action.type {
+                    case .move, .fileCopy, .rename:
+                        let dest = action.to?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if dest.isEmpty {
+                            issues.append(ValidationIssue(
+                                severity: .error,
+                                message: "Action '\(action.type.rawValue)' is missing required 'to' destination",
+                                context: ruleContext
+                            ))
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+
+        return issues
     }
 }
 
@@ -291,7 +480,7 @@ extension DoumiConfig {
 
 // MARK: - Errors
 
-public enum DoumiError: LocalizedError {
+public enum DoumiError: LocalizedError, Sendable {
     case destinationExists(URL), tooManyConflicts(URL), configNotFound(URL)
     public var errorDescription: String? {
         switch self {

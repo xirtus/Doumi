@@ -52,7 +52,7 @@ secrets.*
 # (Temporary files and specs used during development)
 configulator.md
 README copy.md
-Sources/
+/Sources/
 rules/
 /target/
 .gpg/

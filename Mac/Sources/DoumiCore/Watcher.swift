@@ -57,13 +57,16 @@ public final class DirectoryWatcher: @unchecked Sendable {
         var created = 0
         for w in watchers {
             guard w.enabled else { continue }
-            let rootPath = (w.path as NSString).expandingTildeInPath
-            guard FileManager.default.fileExists(atPath: rootPath) else {
-                Logger.warn("Watch path does not exist: \(rootPath)"); continue
+            let expandedPath = (w.path as NSString).expandingTildeInPath
+            let standardizedRootPath = URL(filePath: expandedPath)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL.path
+            guard FileManager.default.fileExists(atPath: standardizedRootPath) else {
+                Logger.warn("Watch path does not exist: \(expandedPath)"); continue
             }
-            Logger.info("Watching: \(rootPath)\(w.recursive ? " (recursive)" : "")")
-            guard let stream = makeStream(rootPath: rootPath, watcher: w) else {
-                Logger.error("Failed to create FSEvent stream for: \(rootPath)"); continue
+            Logger.info("Watching: \(standardizedRootPath)\(w.recursive ? " (recursive)" : "")")
+            guard let stream = makeStream(standardizedRootPath: standardizedRootPath, watcher: w) else {
+                Logger.error("Failed to create FSEvent stream for: \(standardizedRootPath)"); continue
             }
             stateLock.withLock { streams.append(stream) }
             created += 1
@@ -79,7 +82,10 @@ public final class DirectoryWatcher: @unchecked Sendable {
 
     public func stop() {
         let toStop = stateLock.withLock { () -> [FSEventStreamRef] in
-            let s = streams; streams.removeAll(); return s
+            let s = streams
+            streams.removeAll()
+            lastSeen.removeAll()
+            return s
         }
         for s in toStop {
             FSEventStreamStop(s); FSEventStreamInvalidate(s); FSEventStreamRelease(s)
@@ -90,6 +96,9 @@ public final class DirectoryWatcher: @unchecked Sendable {
     fileprivate func handleEvent(path: String, watcher: WatcherConfig) {
         let shouldProcess = stateLock.withLock { () -> Bool in
             let now = Date()
+            if lastSeen.count > 1000 {
+                lastSeen = lastSeen.filter { now.timeIntervalSince($0.value) <= 60 }
+            }
             if let last = lastSeen[path], now.timeIntervalSince(last) < debounceInterval {
                 return false
             }
@@ -103,9 +112,13 @@ public final class DirectoryWatcher: @unchecked Sendable {
         engine.handle(url: url, watcher: watcher)
     }
 
-    private func makeStream(rootPath: String, watcher: WatcherConfig) -> FSEventStreamRef? {
-        let paths = [rootPath] as CFArray
-        let box = CallbackBox(watcher: self, config: watcher)
+    private func makeStream(standardizedRootPath: String, watcher: WatcherConfig) -> FSEventStreamRef? {
+        let paths = [standardizedRootPath] as CFArray
+        let box = CallbackBox(
+            watcher: self,
+            config: watcher,
+            standardizedRootPath: standardizedRootPath
+        )
         let boxPtr = Unmanaged.passRetained(box).toOpaque()
 
         var ctx = FSEventStreamContext(
@@ -126,18 +139,40 @@ public final class DirectoryWatcher: @unchecked Sendable {
 
             for i in 0..<numEvents {
                 guard let path = pathArray[i] as? String else { continue }
+                let eventURL = URL(filePath: path).standardizedFileURL
+                let eventPath = eventURL.path
+
+                // Ignore the watched root directory itself
+                if eventPath == box.standardizedRootPath { continue }
+
+                // Enforce non-recursive mode: only accept direct children of the watched root
+                if !box.config.recursive {
+                    let parentPath = eventURL.deletingLastPathComponent().standardizedFileURL.path
+                    if parentPath != box.standardizedRootPath {
+                        let resolvedParent = eventURL.deletingLastPathComponent()
+                            .resolvingSymlinksInPath()
+                            .standardizedFileURL.path
+                        if resolvedParent != box.standardizedRootPath { continue }
+                    }
+                }
+
                 let f = flagBuf[i]
-                let isFile   = f & UInt32(kFSEventStreamEventFlagItemIsFile)    != 0
-                let created  = f & UInt32(kFSEventStreamEventFlagItemCreated)   != 0
-                let modified = f & UInt32(kFSEventStreamEventFlagItemModified)  != 0
-                let renamed  = f & UInt32(kFSEventStreamEventFlagItemRenamed)   != 0
-                guard isFile && (created || modified || renamed) else { continue }
-                box.watcher.handleEvent(path: path, watcher: box.config)
+                let isFile    = f & UInt32(kFSEventStreamEventFlagItemIsFile)    != 0
+                let isDir     = f & UInt32(kFSEventStreamEventFlagItemIsDir)     != 0
+                let isSymlink = f & UInt32(kFSEventStreamEventFlagItemIsSymlink) != 0
+                let created   = f & UInt32(kFSEventStreamEventFlagItemCreated)   != 0
+                let modified  = f & UInt32(kFSEventStreamEventFlagItemModified)  != 0
+                let renamed   = f & UInt32(kFSEventStreamEventFlagItemRenamed)   != 0
+                guard (isFile || isDir || isSymlink) && (created || modified || renamed) else { continue }
+
+                box.watcher.handleEvent(path: eventPath, watcher: box.config)
             }
         }
 
-        guard let stream = FSEventStreamCreate(nil, cb, &ctx, paths,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), debounceInterval, flags) else { return nil }
+        guard let stream = FSEventStreamCreate(
+            nil, cb, &ctx, paths,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), debounceInterval, flags
+        ) else { return nil }
 
         FSEventStreamSetDispatchQueue(stream, DispatchQueue.global(qos: .utility))
         FSEventStreamStart(stream)
@@ -145,8 +180,13 @@ public final class DirectoryWatcher: @unchecked Sendable {
     }
 }
 
-private final class CallbackBox {
+private final class CallbackBox: Sendable {
     let watcher: DirectoryWatcher
     let config: WatcherConfig
-    init(watcher: DirectoryWatcher, config: WatcherConfig) { self.watcher = watcher; self.config = config }
+    let standardizedRootPath: String
+    init(watcher: DirectoryWatcher, config: WatcherConfig, standardizedRootPath: String) {
+        self.watcher = watcher
+        self.config = config
+        self.standardizedRootPath = standardizedRootPath
+    }
 }

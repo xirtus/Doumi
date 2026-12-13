@@ -4,30 +4,59 @@ cd "$(dirname "$0")"
 
 APP="Doumi"
 BUNDLE_ID="com.doumi.app"
-VERSION="0.1.1"
-BUILD_DIR=".build/release"
+VERSION="0.2.0"
+BUILD_DIR=".build/dist"
 APP_DIR="$APP.app"
+
+UNIVERSAL=false
+for arg in "$@"; do
+    case "$arg" in
+        --universal)
+            UNIVERSAL=true
+            ;;
+        -h|--help)
+            echo "Usage: ./build-app.sh [--universal]"
+            echo ""
+            echo "Options:"
+            echo "  --universal   Build universal binary (arm64 + x86_64) with lipo"
+            echo "  -h, --help    Show this help message"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg" >&2
+            echo "Usage: ./build-app.sh [--universal]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+ARCH="$(uname -m)"
+if [ "$UNIVERSAL" = true ]; then
+    ARCH_LABEL="universal (arm64 + x86_64)"
+else
+    ARCH_LABEL="native ($ARCH)"
+fi
 
 echo "╔══════════════════════════════════╗"
 echo "║  Building Doumi.app  v$VERSION   ║"
 echo "╚══════════════════════════════════╝"
 
-# ── 1. Build universal binaries ──────────────────────────────────────────────────
+# ── 1. Build release binaries ─────────────────────────────────────────────────
 echo ""
-echo "▸ Building universal release binaries (arm64 + x86_64)…"
-swift build -c release --product DoumiApp --arch arm64 2>&1
-swift build -c release --product DoumiApp --arch x86_64 2>&1
-lipo -create \
-  .build/arm64-apple-macosx/release/DoumiApp \
-  .build/x86_64-apple-macosx/release/DoumiApp \
-  -output "$BUILD_DIR/DoumiApp"
+echo "▸ Building $ARCH_LABEL release binaries…"
+mkdir -p "$BUILD_DIR"
 
-swift build -c release --product doumi --arch arm64   2>&1
-swift build -c release --product doumi --arch x86_64 2>&1
-lipo -create \
-  .build/arm64-apple-macosx/release/doumi \
-  .build/x86_64-apple-macosx/release/doumi \
-  -output "$BUILD_DIR/doumi"
+if [ "$UNIVERSAL" = true ]; then
+    swift build -c release --arch arm64 --arch x86_64 2>&1
+    BIN_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+    cp "$BIN_DIR/DoumiApp" "$BUILD_DIR/DoumiApp"
+    cp "$BIN_DIR/doumi"    "$BUILD_DIR/doumi"
+else
+    swift build -c release --arch "$ARCH" 2>&1
+    BIN_DIR="$(swift build -c release --arch "$ARCH" --show-bin-path)"
+    cp "$BIN_DIR/DoumiApp" "$BUILD_DIR/DoumiApp"
+    cp "$BIN_DIR/doumi"    "$BUILD_DIR/doumi"
+fi
 
 # ── 2. Generate icon ──────────────────────────────────────────────────────────
 echo ""
@@ -36,16 +65,22 @@ swift scripts/make-icon.swift
 
 # ── 3. Assemble .app bundle ───────────────────────────────────────────────────
 echo ""
-echo "▸ Assembling ${APP_DIR}..."
+echo "▸ Assembling ${APP_DIR}…"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
 
 cp "$BUILD_DIR/DoumiApp" "$APP_DIR/Contents/MacOS/$APP"
-# CLI goes in a helper path (avoids case-insensitive filesystem collision with Doumi)
-cp "$BUILD_DIR/doumi" "$APP_DIR/Contents/MacOS/doumi-cli" 2>/dev/null || true
-cp AppIcon.icns           "$APP_DIR/Contents/Resources/AppIcon.icns"
+# CLI goes in a helper path (avoids macOS case-insensitive filesystem collision with Doumi)
+cp "$BUILD_DIR/doumi"    "$APP_DIR/Contents/MacOS/doumi-cli"
+chmod +x "$APP_DIR/Contents/MacOS/$APP" "$APP_DIR/Contents/MacOS/doumi-cli"
+
+cp AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 rm -f AppIcon.icns
+
+if [ -f "examples/config.yaml" ]; then
+    cp "examples/config.yaml" "$APP_DIR/Contents/Resources/config.example.yaml"
+fi
 
 # ── 4. Info.plist ─────────────────────────────────────────────────────────────
 cat > "$APP_DIR/Contents/Info.plist" << PLIST
@@ -64,21 +99,26 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
     <key>CFBundlePackageType</key>   <string>APPL</string>
     <key>NSPrincipalClass</key>      <string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>LSUIElement</key>           <true/>
     <key>NSSupportsAutomaticTermination</key><false/>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
-    <key>NSAppTransportSecurity</key>
-        <dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHumanReadableCopyright</key>
         <string>Copyright © 2026 Doumi. GNU GPL v3.</string>
 </dict>
 </plist>
 PLIST
 
-echo "   ✓ $APP_DIR assembled"
+# ── 5. Ad-hoc code signing ────────────────────────────────────────────────────
+echo ""
+echo "▸ Ad-hoc signing ${APP_DIR}…"
+codesign --force --deep --sign - "$APP_DIR"
+
+echo "   ✓ $APP_DIR assembled and signed ($ARCH_LABEL)"
 echo ""
 echo "┌─────────────────────────────────────┐"
-echo "│  $APP.app is ready!                  │"
+echo "│  $APP.app v$VERSION is ready!        │"
 echo "│                                     │"
+echo "│  Run now:  ./run.sh                 │"
 echo "│  Install:  ./install.sh             │"
-echo "│  Or drag Doumi.app to /Applications │"
+echo "│  DMG:      ./make-dmg.sh            │"
 echo "└─────────────────────────────────────┘"

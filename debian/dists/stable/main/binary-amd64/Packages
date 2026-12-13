@@ -1,15 +1,15 @@
 Package: doumi
-Version: 0.2.0
+Version: 0.3.0
 Architecture: amd64
 Maintainer: Doumi Project <doumi@example.com>
 Installed-Size: 21940
 Depends: libgtk-4-1 (>= 4.12), libadwaita-1-0 (>= 1.6), libc6 (>= 2.34)
 Recommends: systemd
-Filename: pool/main/doumi_0.2.0_amd64.deb
-Size: 6842328
-MD5sum: 99933900ad8670ed636ba3afbfe94e5e
-SHA1: d89ab8d9575315cff50cb5d54c82160df8c2ed8d
-SHA256: 36e6167f068162a86773adf81df129fbe819874c82cada39b8e6df77b2487703
+Filename: pool/main/doumi_0.3.0_amd64.deb
+Size: 6842310
+MD5sum: a86a9fe9bb09c9eff31a709c825b50e2
+SHA1: b9fb43b2a22649fbf2da488ace6749e96286cda3
+SHA256: 27e5cabc74f8638377354d1cca4a078e1e6256cbb345a615525a059a5f7079d8
 Section: utils
 Priority: optional
 Homepage: https://github.com/doumi/doumi

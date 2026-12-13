@@ -1,0 +1,11 @@
+Origin: Doumi
+Label: Doumi
+Suite: stable
+Codename: stable
+Date: Sun, 13 Dec 2026 19:21:58 +0000
+Architectures: amd64
+Components: main
+Description: Doumi — intelligent file organizer for Linux
+SHA256:
+ 771b5a3204beabdcc19487d0c0a6cf0544388d0c3fad188dc48a825e4fb84a1e  main/binary-amd64/Packages
+ dc679a44cdf89919f828aa7af1b0878f1718138edc83b591945913ffcdff7e15  main/binary-amd64/Packages.gz
